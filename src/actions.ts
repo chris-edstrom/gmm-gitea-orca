@@ -12,6 +12,8 @@ const MAX_DETAILS = 5
 const LOG_BYTES = 128 * 1024
 /** Failed jobs whose logs an agent gets. */
 const MAX_FAILURE_LOGS = 3
+/** How far back open pull requests are searched when the server ignores the head filter. */
+const MAX_PULL_PAGES = 10
 
 export type Version = { name: 'Forgejo' | 'Gitea'; text: string; features: ActionsFeatures }
 
@@ -102,14 +104,27 @@ function toRun(raw: RawRun): Run {
 
 type RawPull = { number: number; title: string; html_url: string; head?: { ref?: string; sha?: string; repo?: { full_name?: string } | null } }
 
-/** The open pull request from this branch of the repository itself. */
-async function findPull(server: Server, fullName: string, branch: string): Promise<(Pull & { sha: string }) | null> {
-  // `head` narrows it where the server knows it, and is ignored elsewhere.
-  const { data } = await request(server, 'GET', `${repoPath(fullName)}/pulls`, { params: { state: 'open', sort: 'recentupdate', head: branch, limit: 50 } })
-  const raw = (Array.isArray(data) ? (data as RawPull[]) : []).find(
-    ({ head }) => head?.ref === branch && head.repo?.full_name?.toLowerCase() === fullName.toLowerCase()
-  )
-  return raw ? { number: raw.number, title: raw.title, url: raw.html_url, sha: raw.head?.sha ?? '' } : null
+/** The open pull request from this branch, whether it is in the repository or the person's fork. */
+async function findPull(server: Server, fullName: string, branch: string, login: string | null): Promise<(Pull & { sha: string }) | null> {
+  const repo = fullName.toLowerCase()
+  const ownPrefix = login === null ? null : `${login.toLowerCase()}/`
+  // Newer Gitea and Forgejo narrow by owner:branch; older ones ignore `head` and return recent PRs.
+  const head = login === null ? branch : `${login}:${branch}`
+  for (let page = 1; page <= MAX_PULL_PAGES; page++) {
+    const { data } = await request(server, 'GET', `${repoPath(fullName)}/pulls`, {
+      params: { state: 'open', sort: 'recentupdate', head, limit: 50, page }
+    })
+    const rows = Array.isArray(data) ? (data as RawPull[]) : []
+    const matching = rows.filter((row) => row.head?.ref === branch)
+    const sameRepo = matching.find((row) => row.head?.repo?.full_name?.toLowerCase() === repo)
+    const ownFork = ownPrefix
+      ? matching.find((row) => (row.head?.repo?.full_name?.toLowerCase() ?? '').startsWith(ownPrefix))
+      : undefined
+    const raw = sameRepo ?? ownFork
+    if (raw) return { number: raw.number, title: raw.title, url: raw.html_url, sha: raw.head?.sha ?? '' }
+    if (rows.length < 50) break
+  }
+  return null
 }
 
 async function readRuns(server: Server, fullName: string, params: Record<string, string | number | undefined>): Promise<{ runs: Run[]; more: boolean }> {
@@ -118,7 +133,7 @@ async function readRuns(server: Server, fullName: string, params: Record<string,
   return { runs: (rows ?? []).map(toRun), more: Number(params.page) * PAGE_SIZE < (total ?? 0) }
 }
 
-export async function listRuns(server: Server, version: Version, query: RunQuery): Promise<RunPage> {
+export async function listRuns(server: Server, version: Version, query: RunQuery, login: string | null = null): Promise<RunPage> {
   const { fullName, branch, page } = query
   if (!version.features.runs) {
     throw new GiteaError(`${version.name} ${version.text} does not list Actions runs. It needs Forgejo 12, Gitea 1.25 or newer.`)
@@ -130,7 +145,7 @@ export async function listRuns(server: Server, version: Version, query: RunQuery
       return { runs, nextPage: more ? page + 1 : null, pull: null }
     }
     // A pull request's runs belong to it, not to its branch, so they are asked for apart.
-    const pull = await findPull(server, fullName, branch).catch(() => null)
+    const pull = await findPull(server, fullName, branch, login).catch(() => null)
     const forgejo = version.name === 'Forgejo'
     const answers = await Promise.all([
       readRuns(server, fullName, { ...shared, ...(forgejo ? { ref: `refs/heads/${branch}` } : { branch }) }),

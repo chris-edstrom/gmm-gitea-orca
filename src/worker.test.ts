@@ -446,6 +446,55 @@ test("lists a branch's runs together with those of its pull request", async () =
   assert.equal(page.runs[0].startedAt, Date.parse('2026-12-16T10:00:00Z'))
 })
 
+test("finds a pull request from the signed-in user's fork, reading past recent PRs", async () => {
+  const { worker, instance } = await connected()
+  version('28.1.0')
+  const filler = Array.from({ length: 50 }, (_, at) => ({
+    number: 100 + at,
+    title: 'Other',
+    html_url: `${url}/p/${100 + at}`,
+    head: { ref: `other-${at}`, sha: 'x', repo: { full_name: 'other/app' } }
+  }))
+  routes['GET /api/v1/repos/acme/app/pulls'] = ({ url: at }) => {
+    assert.equal(at.searchParams.get('head'), 'juan:fix')
+    return at.searchParams.get('page') === '1'
+      ? { body: filler }
+      : {
+          body: [
+            { number: 9, title: 'Someone else', html_url: `${url}/p/9`, head: { ref: 'fix', sha: 'x', repo: { full_name: 'other/app' } } },
+            { number: 8, title: 'My fork', html_url: `${url}/p/8`, head: { ref: 'fix', sha: 'abc', repo: { full_name: 'juan/app' } } }
+          ]
+        }
+  }
+  routes['GET /api/v1/repos/acme/app/actions/runs'] = ({ url: at }) => ({
+    body: {
+      workflow_runs:
+        at.searchParams.get('head_sha') === 'abc'
+          ? [
+              {
+                id: 5,
+                run_number: 9,
+                display_title: 'Fix',
+                event: 'pull_request',
+                head_branch: '',
+                head_sha: 'abc',
+                path: 'ci.yml@refs/pull/8/head',
+                status: 'completed',
+                conclusion: 'failure',
+                html_url: `${url}/r/5`,
+                started_at: '',
+                completed_at: ''
+              }
+            ]
+          : [],
+      total_count: 0
+    }
+  })
+  const page = value(await worker.request('runs.list', runQuery(instance.id, { branch: 'fix' })))
+  assert.deepEqual(page.pull, { number: 8, title: 'My fork', url: `${url}/p/8` })
+  assert.deepEqual(page.runs.map((run) => [run.id, run.pull]), [[5, 8]])
+})
+
 test('reads the runs and jobs of a Gitea server', async () => {
   const { worker, instance } = await connected()
   version('1.27.2')

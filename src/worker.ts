@@ -78,13 +78,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { instance, server: { url: instance.url, token, headers: await savedHeaders(instance) } }
   }
 
-  async function openActions(id: string): Promise<{ server: gitea.Server; version: actions.Version }> {
-    const { server } = await open(id)
+  async function openActions(id: string): Promise<{ instance: Instance; server: gitea.Server; version: actions.Version }> {
+    const { instance, server } = await open(id)
     const known = versions.get(id)
-    if (known && Date.now() - known.at < VERSION_TTL_MS) return { server, version: known.version }
+    if (known && Date.now() - known.at < VERSION_TTL_MS) return { instance, server, version: known.version }
     const version = await actions.getVersion(server)
     versions.set(id, { version, at: Date.now() })
-    return { server, version }
+    return { instance, server, version }
   }
 
   async function savedHeaders(instance: Instance | undefined): Promise<Header[]> {
@@ -288,8 +288,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
   orca.panels.handle('runs.list', (query) =>
     settle(async () => {
-      const { server, version } = await openActions(query.instanceId)
-      return actions.listRuns(server, version, query)
+      const { instance, server, version } = await openActions(query.instanceId)
+      return actions.listRuns(server, version, query, instance.login)
     })
   )
   orca.panels.handle('run.get', ({ instanceId, fullName, id }) =>
