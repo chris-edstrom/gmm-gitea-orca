@@ -17,7 +17,9 @@ const VERSION_TTL_MS = 10 * 60_000
 
 const tokenKey = (id: string) => `token.${id}`
 const headersKey = (id: string) => `headers.${id}`
-/** How long one `orca` CLI call may take. */
+/** Orca's plugin host API takes at most this many prompt characters; longer prompts go through the CLI. */
+const HOST_PROMPT_MAX = 4_096
+/** How long listing agents may take. */
 const CLI_TIMEOUT_MS = 15_000
 /** Used when Orca's CLI cannot be asked, so the form still works. */
 const FALLBACK_AGENTS: AgentChoice[] = [
@@ -75,10 +77,10 @@ function cliInvocation(args: string[]): { command: string; args: string[] } {
 }
 
 /** Runs the `orca` CLI and reads its `--json` answer, even when it exits with an error. */
-function runCli(args: string[]): Promise<CliAnswer> {
+function runCli(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<CliAnswer> {
   return new Promise((resolve, reject) => {
     const { command, args: full } = cliInvocation(args)
-    execFile(command, full, { timeout: CLI_TIMEOUT_MS, maxBuffer: 1 << 20 }, (error, stdout) => {
+    execFile(command, full, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (error, stdout) => {
       try {
         const parsed = JSON.parse(stdout) as CliAnswer
         if (parsed && typeof parsed === 'object') return resolve(parsed)
@@ -272,15 +274,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
+  /** Long prompts go through the CLI, whose runtime call does not have the plugin host's 4096-character cap. */
+  async function createWithCli({ projectId, hostId, name, base, agent, prompt }: StartInput & { agent: string }): Promise<string> {
+    const args = ['worktree', 'create', '--project', projectId, '--name', name, '--agent', agent, '--prompt', prompt, '--activate', '--json']
+    if (hostId) args.push('--host', hostId)
+    if (base) args.push('--base-branch', base)
+    // Setup hooks can run for minutes before Orca starts the agent.
+    const answer = await runCli(args, 300_000)
+    if (answer.ok !== true) throw new Error(cliError(answer))
+    const worktree = (answer.result as { worktree?: { id?: unknown; identity?: { key?: unknown } } } | undefined)?.worktree
+    const identity = typeof worktree?.identity?.key === 'string' ? worktree.identity.key : null
+    const id = identity ? `identity:${identity}` : typeof worktree?.id === 'string' ? worktree.id : null
+    if (!id) throw new Error('Orca started the agent but did not say which workspace it made.')
+    return id
+  }
+
   async function create({ key, projectId, hostId, name, base, agent, prompt }: StartInput): Promise<WorkspaceLink> {
-    const { workspaceId } = await orca.host.call('workspace.create', {
-      projectId,
-      ...(hostId ? { hostId } : {}),
-      name,
-      ...(base ? { baseBranch: base } : {}),
-      ...(agent ? { agent, prompt } : {}),
-      open: true
-    })
+    const long = agent !== null && prompt.length > HOST_PROMPT_MAX
+    let workspaceId: string
+    if (long && agent) {
+      workspaceId = await createWithCli({ key, projectId, hostId, name, base, agent, prompt })
+    } else {
+      ;({ workspaceId } = await orca.host.call('workspace.create', {
+        projectId,
+        ...(hostId ? { hostId } : {}),
+        name,
+        ...(base ? { baseBranch: base } : {}),
+        ...(agent ? { agent, prompt } : {}),
+        open: true
+      }))
+    }
     const link = { workspaceId, name }
     await changeLinks((all) => ({ ...all, [key]: link }))
     return link
@@ -295,12 +318,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     return run
   }
 
+  /** The selector `orca worktree show` and `orca agent launch` take for a workspace id. */
+  async function worktreeSelector(workspaceId: string): Promise<string> {
+    if (/^(?:identity|folder|id):/.test(workspaceId)) return workspaceId
+    if (workspaceId.includes('::')) return `id:${workspaceId}`
+    const { workspaces } = await orca.host.call('workspace.list')
+    const row = workspaces.find((workspace) => workspace.id === workspaceId)
+    return row ? `path:${row.path}` : workspaceId
+  }
+
   /** Checked here because the person can focus or switch something else while the form is open. */
   async function startAgent({ instanceId, fullName, branch, workspaceId, agent, prompt }: AgentInput): Promise<null> {
     if (!isCheckout(await lookup(workspaceId), { instanceId, fullName }, branch)) {
       throw new Error(`That workspace is not on ${branch} of ${fullName}. Start the agent in a new workspace.`)
     }
-    await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+    if (prompt.length > HOST_PROMPT_MAX) {
+      const answer = await runCli(['agent', 'launch', '--worktree', await worktreeSelector(workspaceId), '--agent', agent, '--prompt', prompt, '--json'], 60_000)
+      if (answer.ok !== true) throw new Error(cliError(answer))
+    } else {
+      await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+    }
     await orca.host.call('workspace.open', { workspaceId })
     return null
   }

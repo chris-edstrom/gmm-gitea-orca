@@ -799,6 +799,48 @@ test('falls back to the usual agents when Orca cannot list them', async () => {
   })
 })
 
+test('starts a workspace with a prompt over 4096 characters through Orca CLI', async () => {
+  const prompt = `Fix this: ${'x'.repeat(5_000)}`
+  const answer = { ok: true, result: { worktree: { id: 'repo::C:/workspace', identity: { key: 'wt2:new' } } } }
+  await withFakeCli(answer, async (calls) => {
+    const worker = await boot()
+    const link = value(await worker.request('workspace.start', { ...START, prompt }))
+    assert.deepEqual(link, { workspaceId: 'identity:wt2:new', name: '1-issue' })
+    assert.deepEqual(worker.host.callsOf('workspace.create'), [])
+    const [argv] = calls()
+    assert.deepEqual(argv.slice(0, 8), ['worktree', 'create', '--project', 'p1', '--name', '1-issue', '--agent', 'claude'])
+    assert.equal(argv[argv.indexOf('--prompt') + 1], prompt)
+    assert.ok(argv.includes('--activate'))
+  })
+})
+
+test('starts an agent in place with a prompt over 4096 characters through Orca CLI', async () => {
+  const prompt = `Fix it: ${'y'.repeat(5_000)}`
+  const path = gitFolder(['origin', `${url}/acme/app.git`])
+  const row = { id: 'w1', kind: 'worktree', name: 'w1', path, branch: 'fix', hostId: 'local' }
+  await withFakeCli({ ok: true, result: {} }, async (calls) => {
+    const { worker, instance } = await connected({
+      'workspace.list': { workspaces: [row], truncated: false },
+      'workspace.open': { opened: true }
+    })
+    const run = { instanceId: instance.id, fullName: 'acme/app', branch: 'fix', workspaceId: 'w1', agent: 'codex', prompt }
+    value(await worker.request('agent.start', run))
+    assert.deepEqual(worker.host.callsOf('agent.launch'), [])
+    assert.equal(worker.host.callsOf('workspace.open').length, 1)
+    const [argv] = calls()
+    assert.deepEqual(argv.slice(0, 6), ['agent', 'launch', '--worktree', `path:${path}`, '--agent', 'codex'])
+    assert.equal(argv[argv.indexOf('--prompt') + 1], prompt)
+  })
+})
+
+test('reports what Orca CLI refused for a long prompt', async () => {
+  const answer = { ok: false, error: { message: 'no such project', data: { nextSteps: ['Run orca project list.'] } } }
+  await withFakeCli(answer, async () => {
+    const worker = await boot()
+    assert.match(failure(await worker.request('workspace.start', { ...START, prompt: 'z'.repeat(5_000) })), /no such project Run orca project list\./)
+  })
+})
+
 test('starts without an agent, and reports what Orca refused', async () => {
   const worker = await boot({
     'workspace.create': ({ name }: { name: string }) => {
