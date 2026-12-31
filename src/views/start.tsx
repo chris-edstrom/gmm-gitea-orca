@@ -1,31 +1,15 @@
 import { Button, Callout, Heading, Input, RadioGroup, read, Row, Select, set, Skeleton, Stack, Text, Textarea } from 'orca'
-import { agent, screen, startForm, startWorkspace, updateStart } from '../state'
-
-/** Orca's names for the agents it launches, and no agent at all. */
-const AGENTS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'antigravity', label: 'Antigravity' },
-  { value: 'opencode', label: 'OpenCode' },
-  { value: 'cursor', label: 'Cursor' },
-  { value: 'copilot', label: 'GitHub Copilot' },
-  { value: 'grok', label: 'Grok' },
-  { value: 'qwen-code', label: 'Qwen Code' },
-  { value: 'droid', label: 'Droid' },
-  { value: 'kimi', label: 'Kimi' },
-  { value: 'pi', label: 'Pi' },
-  { value: 'hermes', label: 'Hermes' },
-  { value: 'none', label: 'No agent' }
-]
+import { agent, agents, screen, startForm, startWorkspace, updateStart } from '../state'
 
 export function StartView() {
   const form = read(startForm)
   if (!form) return null
   const { projects } = form
-  const withAgent = read(agent) !== 'none'
+  const loaded = read(agents)
+  const chosen = read(agent)
+  const withAgent = chosen !== 'none'
   const here = form.useHere && form.here !== null
-  const ready = here ? withAgent : form.projectId !== null && form.name.trim() !== ''
+  const ready = chosen !== null && (here ? withAgent : form.projectId !== null && form.name.trim() !== '')
   const base = form.branch && projects?.find((project) => project.id === form.projectId)?.remote ? form.branch : null
   return (
     <Stack gap="md">
@@ -70,13 +54,27 @@ export function StartView() {
       )}
       {here ? null : <Input label="Workspace name" value={form.name} maxLength={80} onChange={(name) => updateStart({ name })} />}
       {!here && base ? <Text size="xs" muted>{`Starts from ${base}.`}</Text> : null}
-      <Select
-        label="Agent"
-        placeholder="Choose an agent"
-        value={here && !withAgent ? undefined : read(agent)}
-        options={here ? AGENTS.filter((entry) => entry.value !== 'none') : AGENTS}
-        onChange={(value) => set(agent, value)}
-      />
+      {loaded ? (
+        <Stack gap="xs">
+          <Select
+            label="Agent"
+            placeholder="Choose an agent"
+            value={here && !withAgent ? undefined : chosen ?? undefined}
+            options={[
+              ...loaded.agents.map((entry) => ({ value: entry.id, label: entry.name })),
+              ...(here ? [] : [{ value: 'none', label: 'No agent' }])
+            ]}
+            onChange={(value) => set(agent, value)}
+          />
+          {loaded.warning ? (
+            <Text size="xs" tone="warning">
+              {loaded.warning}
+            </Text>
+          ) : null}
+        </Stack>
+      ) : (
+        <Skeleton lines={1} label="Looking for agents" />
+      )}
       {withAgent ? (
         <Stack gap="xs">
           <Textarea label="Prompt" rows={10} value={form.prompt} onChange={(prompt) => updateStart({ prompt })} />

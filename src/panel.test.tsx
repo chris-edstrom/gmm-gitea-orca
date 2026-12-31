@@ -189,6 +189,46 @@ test('starts a workspace from an issue', async () => {
   await done(view)
 })
 
+test('lists the agents Orca can start and picks its default', async () => {
+  const view = await open({
+    'agents.installed': {
+      ok: true,
+      value: {
+        agents: [
+          { id: 'omp', name: 'OMP', default: true },
+          { id: 'custom', name: 'Custom Agent', default: false }
+        ],
+        warning: null
+      }
+    }
+  })
+  await view.press({ type: 'ListItem', text: /Checkout fails/ })
+  await view.press({ text: 'Start workspace' })
+  assert.equal(view.valueOf({ label: 'Agent' }), 'omp')
+  await view.select({ label: 'Agent' }, 'custom')
+  await view.press({ type: 'Button', text: 'Start' })
+  assert.equal(asked(view, 'workspace.start')[0].agent, 'custom')
+  await done(view)
+})
+
+test('replaces a saved agent that Orca no longer lists, and shows a warning', async () => {
+  const warning = 'Orca did not say which agents it can start (no CLI). These are the usual ones.'
+  const view = await open(
+    {
+      'agents.installed': {
+        ok: true,
+        value: { agents: [{ id: 'omp', name: 'OMP', default: true }], warning }
+      }
+    },
+    { agent: 'removed-agent' }
+  )
+  await view.press({ type: 'ListItem', text: /Checkout fails/ })
+  await view.press({ text: 'Start workspace' })
+  assert.equal(view.valueOf({ label: 'Agent' }), 'omp')
+  assert.ok(view.find({ text: warning }))
+  await done(view)
+})
+
 test('asks for a project when none has the repository', async () => {
   const view = await open({ 'projects.list': { ok: true, value: [{ id: 'p2', name: 'Other', hostId: null, remote: null }] } })
   await view.press({ type: 'ListItem', text: /Checkout fails/ })

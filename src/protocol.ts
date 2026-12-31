@@ -146,6 +146,10 @@ export type Links = Record<string, WorkspaceLink>
 /** An agent in an open workspace, which must still be on `branch` of that repository. */
 export type AgentInput = RepoRef & { workspaceId: string; branch: string; agent: string; prompt: string }
 
+/** An agent CLI Orca can start, from `orca agent installed`. */
+export type AgentChoice = { id: string; name: string; default: boolean }
+export type AgentsAnswer = { agents: AgentChoice[]; warning: string | null }
+
 export type StartInput = {
   /** What it is for, by `issueKey` or `runKey`. */
   key: string
@@ -195,6 +199,7 @@ declare module 'orca' {
     'workspace.start': { input: StartInput; output: Result<WorkspaceLink> }
     'workspace.open': { input: { key: string }; output: Result<null> }
     'agent.start': { input: AgentInput; output: Result<null> }
+    'agents.installed': { output: Result<AgentsAnswer> }
   }
   interface PluginPanelEvents {
     'instances.changed': Instance[]

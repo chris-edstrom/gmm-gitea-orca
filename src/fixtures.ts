@@ -94,6 +94,17 @@ export const requests = (): MockRequests => ({
       jobs: [{ name: 'test', log: { text: 'FAIL src/coupon.test.ts\n  expected 90 but got 89.99', cut: true, step: 'Unit tests' } }]
     }
   },
+  'agents.installed': {
+    ok: true,
+    value: {
+      agents: [
+        { id: 'claude', name: 'Claude', default: true },
+        { id: 'codex', name: 'Codex', default: false },
+        { id: 'omp', name: 'OMP', default: false }
+      ],
+      warning: null
+    }
+  },
   'agent.start': { ok: true, value: null },
   'job.log': ({ jobId }) => ({
     ok: true,

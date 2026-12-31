@@ -1,6 +1,7 @@
 // The panel's state and what changes it. The views read it and call these actions.
 import { atom, on, type PanelContext, plugin, read, set, update } from 'orca'
 import {
+  type AgentsAnswer,
   type Facets,
   type Header,
   type Instance,
@@ -85,7 +86,28 @@ export const draftBusy = atom(false)
 export const draftError = atom<string | null>(null)
 
 export const startForm = atom<StartForm | null>(null)
-export const agent = atom('agent', 'claude', { persist: 'plugin' })
+/** The chosen agent's id, `none`, or null until the list from Orca has arrived. */
+export const agent = atom<string | null>('agent', null, { persist: 'plugin' })
+export const agents = atom<AgentsAnswer | null>(null)
+let agentsAsk: Promise<void> | null = null
+
+/** Asks the worker which agents Orca can start, and picks Orca's default when the saved one is gone. */
+export function loadAgents(): Promise<void> {
+  if (agentsAsk) return agentsAsk
+  agentsAsk = ask(plugin.request('agents.installed'))
+    .then((answer) => {
+      if (!answer.ok) return set(agents, { agents: [], warning: answer.error })
+      set(agents, answer.value)
+      const current = read(agent)
+      if (current === 'none' || answer.value.agents.some((entry) => entry.id === current)) return
+      const pick = answer.value.agents.find((entry) => entry.default) ?? answer.value.agents[0]
+      if (pick) set(agent, pick.id)
+    })
+    .finally(() => {
+      agentsAsk = null
+    })
+  return agentsAsk
+}
 
 export const serverUrl = atom('')
 export const token = atom('')
@@ -352,6 +374,7 @@ export async function openStart(instanceId: string, subject: StartSubject): Prom
   const here = lookedUp === workspaceId && isCheckout(read(lookup), { instanceId, fullName }, branch) ? workspaceId : null
   set(startForm, { ...subject, instanceId, here, useHere: here !== null && read(agent) !== 'none', projects: null, projectId: null, busy: false, error: null })
   set(screen, 'start')
+  if (!read(agents)) void loadAgents()
   const answer = await ask(plugin.request('projects.list', { instanceId, fullName }, { timeoutMs: START_TIMEOUT_MS }))
   if (read(startForm)?.key !== subject.key) return
   if (!answer.ok) return updateStart({ projects: [], error: answer.error })
@@ -361,7 +384,8 @@ export async function openStart(instanceId: string, subject: StartSubject): Prom
 export async function startWorkspace(): Promise<void> {
   const form = read(startForm)
   if (!form || form.busy) return
-  const chosen = read(agent) === 'none' ? null : read(agent)
+  const saved = read(agent)
+  const chosen = saved === null || saved === 'none' ? null : saved
   const project = form.projects?.find((entry) => entry.id === form.projectId)
   let request: Promise<Result<unknown>>
   if (form.useHere && form.here && form.branch && chosen) {
@@ -445,6 +469,7 @@ export function setup(ctx: PanelContext): void {
   listAsk = 0
   lookupAsk = 0
   lookedUp = null
+  agentsAsk = null
   ctx.subscriptions.push(
     plugin.on('instances.changed', useInstances),
     plugin.on('links.changed', (all) => set(links, all)),
@@ -463,4 +488,5 @@ export function setup(ctx: PanelContext): void {
   })
   void ask(plugin.request('watch.list')).then((answer) => answer.ok && set(watches, answer.value))
   void ask(plugin.request('links.list')).then((answer) => answer.ok && set(links, answer.value))
+  void loadAgents()
 }

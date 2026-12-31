@@ -1,6 +1,6 @@
 // The worker against a real HTTP server and real Git repositories; only Orca's host is a stand-in.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -67,6 +67,48 @@ const failure = (result: Result<unknown>): string => (result.ok ? assert.fail('e
 
 const boot = (results: Record<string, unknown> = {}) =>
   mountWorker(main, { host: mockHost({ results: { 'secrets.protection': { status: 'os-keyring' }, ...results } }) })
+
+/** Runs the worker with `orca` replaced by a script that records its arguments and prints `answer`. */
+async function withFakeCli<T>(answer: unknown, run: (calls: () => string[][]) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'gmm-cli-'))
+  const script = join(dir, 'orca.mjs')
+  const log = join(dir, 'calls.jsonl')
+  writeFileSync(
+    script,
+    [
+      "import { appendFileSync } from 'node:fs'",
+      "appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify(process.argv.slice(2)) + '\\n')",
+      "process.stdout.write(process.env.FAKE_CLI_ANSWER ?? '{}')"
+    ].join('\n')
+  )
+  const saved = {
+    command: process.env.ORCA_CLI_COMMAND,
+    log: process.env.FAKE_CLI_LOG,
+    answer: process.env.FAKE_CLI_ANSWER
+  }
+  process.env.ORCA_CLI_COMMAND = script
+  process.env.FAKE_CLI_LOG = log
+  process.env.FAKE_CLI_ANSWER = JSON.stringify(answer)
+  try {
+    return await run(() =>
+      readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[])
+    )
+  } finally {
+    for (const [key, previous] of [
+      ['ORCA_CLI_COMMAND', saved.command],
+      ['FAKE_CLI_LOG', saved.log],
+      ['FAKE_CLI_ANSWER', saved.answer]
+    ] as const) {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 async function until(met: () => boolean): Promise<void> {
   for (let turn = 0; turn < 200 && !met(); turn++) await new Promise((resolve) => setTimeout(resolve, 10))
@@ -734,6 +776,27 @@ test('starts from the branch of a failed run, or an agent where the person alrea
   for (const workspaceId of ['w1', 'mirrored']) value(await worker.request('agent.start', { ...run, workspaceId }))
   assert.deepEqual(worker.host.callsOf('agent.launch'), ['w1', 'mirrored'].map((workspaceId) => ({ workspaceId, agent: 'claude', prompt: 'Fix it' })))
   assert.deepEqual(worker.refusals, [])
+})
+
+test('lists the agents Orca can start, including configured ones', async () => {
+  const agents = [
+    { id: 'omp', name: 'OMP', default: true },
+    { id: 'custom', name: 'Custom Agent', default: false }
+  ]
+  await withFakeCli({ ok: true, result: { agents } }, async (calls) => {
+    const worker = await boot()
+    assert.deepEqual(value(await worker.request('agents.installed')), { agents, warning: null })
+    assert.deepEqual(calls(), [['agent', 'installed', '--json']])
+  })
+})
+
+test('falls back to the usual agents when Orca cannot list them', async () => {
+  await withFakeCli({ ok: false, error: { message: 'orca is not available' } }, async () => {
+    const worker = await boot()
+    const answer = value(await worker.request('agents.installed'))
+    assert.ok(answer.agents.some((agent) => agent.id === 'omp'))
+    assert.match(answer.warning ?? '', /orca is not available/)
+  })
 })
 
 test('starts without an agent, and reports what Orca refused', async () => {

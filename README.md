@@ -36,7 +36,7 @@ Orca already handles Gitea pull requests, reviews, and cloning natively, but Git
 - **Mirrors** — see when the server last pushed the repository to its mirrors, such as GitHub, and why a push failed.
 - **Notifications** *(opt-in, per repository)* — get told when CI or a mirror starts failing and when it works again, with the count of what fails in Orca's status bar.
 - **Fix a failed run with an agent** — start an agent with the failed jobs and the end of their logs, in the current workspace when it is on that branch, or in a new workspace from it. You read and edit the prompt first.
-- **Start workspace from an issue** — auto-matches the repository to your Orca Git project, generates a clean workspace name (e.g. `12-fix-login-timeout`), prepares an editable prompt with the issue title, body, link, labels, and milestone inside a safe Markdown fence, and launches your preferred agent (or opens a workspace without an agent). Started issues show a **Workspace started** badge and jump straight to **Open workspace**.
+- **Start workspace from an issue** — auto-matches the repository to your Orca Git project, generates a clean workspace name (e.g. `12-fix-login-timeout`), prepares an editable prompt with the issue title, body, link, labels, and milestone inside a safe Markdown fence, and launches the agents Orca can start, including custom ones, with Orca's default preselected (or opens a workspace without an agent). Started issues show a **Workspace started** badge and jump straight to **Open workspace**.
 
 | Repository issues & My issues | Issue details & Start workspace | Actions & failed runs | Multi-instance servers |
 | --- | --- | --- | --- |

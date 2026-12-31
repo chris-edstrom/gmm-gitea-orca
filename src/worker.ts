@@ -4,7 +4,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import * as actions from './actions'
 import * as gitea from './gitea'
 import { listMirrors } from './mirrors'
-import type { AgentInput, ConnectInput, Header, Instance, Links, ProjectOption, RepoLookup, Result, StartInput, WorkspaceLink } from './protocol'
+import type { AgentChoice, AgentInput, AgentsAnswer, ConnectInput, Header, Instance, Links, ProjectOption, RepoLookup, Result, StartInput, WorkspaceLink } from './protocol'
 import { cleanHeaders, CODEBERG, gitRemoteArgs, guessUrl, isCheckout, isOtherForge, labelOf, matchRemotes, normalizeBaseUrl, ownRemote, parseRemote, parseRemotes, type Remote, sameRepo } from './remote'
 import { createWatcher } from './watcher'
 
@@ -17,6 +17,25 @@ const VERSION_TTL_MS = 10 * 60_000
 
 const tokenKey = (id: string) => `token.${id}`
 const headersKey = (id: string) => `headers.${id}`
+/** How long one `orca` CLI call may take. */
+const CLI_TIMEOUT_MS = 15_000
+/** Used when Orca's CLI cannot be asked, so the form still works. */
+const FALLBACK_AGENTS: AgentChoice[] = [
+  { id: 'claude', name: 'Claude Code', default: false },
+  { id: 'codex', name: 'Codex', default: false },
+  { id: 'gemini', name: 'Gemini', default: false },
+  { id: 'antigravity', name: 'Antigravity', default: false },
+  { id: 'opencode', name: 'OpenCode', default: false },
+  { id: 'cursor', name: 'Cursor', default: false },
+  { id: 'copilot', name: 'GitHub Copilot', default: false },
+  { id: 'grok', name: 'Grok', default: false },
+  { id: 'qwen-code', name: 'Qwen Code', default: false },
+  { id: 'droid', name: 'Droid', default: false },
+  { id: 'kimi', name: 'Kimi', default: false },
+  { id: 'pi', name: 'Pi', default: false },
+  { id: 'hermes', name: 'Hermes', default: false },
+  { id: 'omp', name: 'OMP', default: false }
+]
 
 /** Never rejects: a folder without Git, or one that is gone, has no remotes. */
 function readRemotes(path: string): Promise<Remote[]> {
@@ -41,6 +60,57 @@ async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Pro
 }
 
 const isLocal = (hostId: string | null | undefined) => !hostId || hostId === 'local'
+
+type CliAnswer = {
+  ok?: boolean
+  result?: unknown
+  error?: { message?: string; data?: { nextSteps?: unknown } }
+}
+
+/** A CLI script (a `.js`/`.mjs` file) runs through Node, so it can be stubbed in tests on every platform. */
+function cliInvocation(args: string[]): { command: string; args: string[] } {
+  const configured = process.env.ORCA_CLI_COMMAND
+  if (configured && /\.(?:[cm]?js|ts)$/i.test(configured)) return { command: process.execPath, args: [configured, ...args] }
+  return { command: configured || 'orca', args }
+}
+
+/** Runs the `orca` CLI and reads its `--json` answer, even when it exits with an error. */
+function runCli(args: string[]): Promise<CliAnswer> {
+  return new Promise((resolve, reject) => {
+    const { command, args: full } = cliInvocation(args)
+    execFile(command, full, { timeout: CLI_TIMEOUT_MS, maxBuffer: 1 << 20 }, (error, stdout) => {
+      try {
+        const parsed = JSON.parse(stdout) as CliAnswer
+        if (parsed && typeof parsed === 'object') return resolve(parsed)
+      } catch {}
+      if (error) reject(error)
+      else reject(new Error('Orca returned no answer.'))
+    })
+  })
+}
+
+function cliError(answer: CliAnswer): string {
+  const steps = Array.isArray(answer.error?.data?.nextSteps) ? (answer.error?.data?.nextSteps as unknown[]) : []
+  const next = steps.filter((step): step is string => typeof step === 'string').join(' ')
+  return [answer.error?.message ?? 'Orca refused.', next].filter(Boolean).join(' ')
+}
+
+/** The agents Orca can start on this host, as `orca agent installed` lists them. */
+async function installedAgents(): Promise<AgentsAnswer> {
+  try {
+    const answer = await runCli(['agent', 'installed', '--json'])
+    if (answer.ok !== true) throw new Error(cliError(answer))
+    const result = answer.result as { agents?: unknown } | undefined
+    const rows = Array.isArray(result?.agents) ? result.agents : []
+    const agents = rows
+      .filter((row): row is AgentChoice => typeof row?.id === 'string' && row.id !== '' && typeof row?.name === 'string')
+      .map(({ id, name, default: isDefault }) => ({ id, name, default: isDefault === true }))
+    if (agents.length === 0) throw new Error('Orca listed no agents.')
+    return { agents, warning: null }
+  } catch (error) {
+    return { agents: FALLBACK_AGENTS, warning: `Orca did not say which agents it can start (${messageOf(error)}). These are the usual ones.` }
+  }
+}
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
@@ -258,6 +328,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watch.list', () => settle(watcher.list))
   orca.panels.handle('watch.set', ({ instanceId, fullName, on }) => settle(() => watcher.set({ instanceId, fullName }, on)))
   orca.panels.handle('instances.list', () => settle(instances))
+  orca.panels.handle('agents.installed', () => settle(installedAgents))
   orca.panels.handle('instances.connect', (input) => settle(() => connect(input)))
   orca.panels.handle('instances.disconnect', ({ id }) => settle(() => disconnect(id)))
   orca.panels.handle('instances.allowChanges', ({ id, allow }) => settle(() => allowChanges(id, allow)))
